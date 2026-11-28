@@ -3,6 +3,8 @@ resolver = "1"
 
 members = [
     "nfs3",
+    "pir_client",
+    "pir_server",
     "rpc_blocking",
     "rpc_protocol",
     "rpc_tokio",

@@ -1,0 +1,12 @@
+[package]
+name = "pir_client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+clap = { version = "4.5.31", features = ["derive"] }
+fuser = { version = "0.19", default-features = false }
+getrandom = "0.4"
+nfs3 = { path = "../nfs3" }
+rpc_blocking = { path = "../rpc_blocking" }
+rpc_protocol = { path = "../rpc_protocol" }

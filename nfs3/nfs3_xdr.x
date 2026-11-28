@@ -759,6 +759,23 @@ default:
    SattrResFail resfail;
 };
 
+/* Not part of NFSv3: a two-server PIR read of one block. `query` holds one bit
+ * per block of the whole export; the result is the XOR of the selected blocks. */
+struct PirReadArgs {
+     opaque query<>;
+};
+
+struct PirReadResOk {
+     opaque block<>;
+};
+
+union PirReadResult switch (NfsResult status) {
+case Ok:
+     PirReadResOk resok;
+default:
+     void;
+};
+
 program NFS_PROGRAM {
 	version NFS_V3 {
 		void NULL(void)                             = 0;
@@ -783,5 +800,6 @@ program NFS_PROGRAM {
         FsInfoResult   FSINFO(FsInfoArgs)           = 19;
         PathconfResult PATHCONF(PathconfArgs)       = 20;
         CommitResult   COMMIT(CommitArgs)           = 21;
+        PirReadResult  PIR_READ(PirReadArgs)        = 22;
 	} = 3;
 } = 100003;

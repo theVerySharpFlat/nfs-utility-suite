@@ -17,10 +17,37 @@ LANL software release number: O4912. See the LICENSE file for copyright and lice
 - `rpcbind/` -- binaries that implement the rpcbind protocol, both client and server side.
   These are effectively (currently incomplete) clones of the standard `rpcbind` and `rpcinfo` binaries.
 - `nfs3/` -- programs and libraries related to the NFS v3 protocol.
+- `pir_server/` and `pir_client/` -- a file server with an NFSv3-like protocol whose reads are
+  protected by two-server private information retrieval (PIR).
 
 ## `nfs3`
 
 See [nfs3/README.md](nfs3/README.md) for information on the NFS v3 programs.
+
+## `pir_server` and `pir_client`
+
+Two replicas serve identical copies of a directory. The client reads file blocks with the
+two-server PIR scheme of Chor et al., so that neither replica learns which block was read.
+Metadata calls and writes are not private. There must be only one client at a time.
+
+```bash
+# --blocks is the size of the PIR database, and must be the same everywhere.
+cargo run --release -p pir_server -- copy_a --listen 127.0.0.1:2049 --blocks 1024
+cargo run --release -p pir_server -- copy_b --listen 127.0.0.1:2050 --blocks 1024
+
+cargo run --release -p pir_client -- --blocks 1024 ls /
+cargo run --release -p pir_client -- --blocks 1024 read some/file
+cargo run --release -p pir_client -- --blocks 1024 mount /mnt/pir   # FUSE
+```
+
+Pass `--no-pir` to the client to read with ordinary `READ` calls instead, for comparison.
+
+The `bench` command times reads of a file and counts the bytes that they put on the network:
+
+```bash
+cargo run --release -p pir_client -- --blocks 1024 bench some/file --reads 100 --random
+cargo run --release -p pir_client -- --blocks 1024 --no-pir bench some/file --reads 100 --random
+```
 
 ## `xdr_codegen`
 
