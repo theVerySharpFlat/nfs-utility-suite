@@ -42,6 +42,9 @@ cargo run --release -p pir_client -- --blocks 1024 mount /mnt/pir   # FUSE
 
 Pass `--no-pir` to the client to read with ordinary `READ` calls instead, for comparison.
 
+Pass `--verbose` to the client and to the servers to print every PIR query and its answers.
+`pir_client/demo.sh` does this for a database of eight 8-byte blocks, to show the protocol at work.
+
 The `bench` command times reads of a file and counts the bytes that they put on the network:
 
 ```bash

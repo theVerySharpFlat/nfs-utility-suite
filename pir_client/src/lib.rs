@@ -23,6 +23,8 @@ pub struct Client {
     blocks: u64,
     /// If false, reads are ordinary READ calls to the first replica (the baseline).
     pub pir: bool,
+    /// If true, every PIR query and the answers to it are printed.
+    pub verbose: bool,
 }
 
 /// A connection to one replica, which counts the bytes that cross it.
@@ -94,6 +96,17 @@ fn queries(blocks: u64, index: u64) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((query, flipped))
 }
 
+/// A query as one character per block, for `Client::verbose`.
+fn bits(query: &[u8], blocks: u64) -> String {
+    (0..blocks)
+        .map(|i| char::from(b'0' + (query[(i / 8) as usize] >> (i % 8) & 1)))
+        .collect()
+}
+
+fn hex(block: &[u8]) -> String {
+    block.iter().map(|byte| format!("{byte:02x} ")).collect()
+}
+
 impl Client {
     pub fn connect(addresses: [&str; 2], block_size: u64, blocks: u64, pir: bool) -> Result<Self> {
         let connect = |address| -> Result<Server> {
@@ -110,6 +123,7 @@ impl Client {
             block_size,
             blocks,
             pir,
+            verbose: false,
         })
     }
 
@@ -202,6 +216,11 @@ impl Client {
         }
 
         let (query, flipped) = queries(self.blocks, index)?;
+        if self.verbose {
+            eprintln!("block {index} of {}", self.blocks);
+            eprintln!("  to server 1:   {}", bits(&query, self.blocks));
+            eprintln!("  to server 2:   {}", bits(&flipped, self.blocks));
+        }
 
         let [first, second] = &mut self.servers;
         let (first, second) = thread::scope(|scope| {
@@ -210,8 +229,17 @@ impl Client {
             (first.join().unwrap(), second)
         });
 
-        let mut block = first?;
-        block.iter_mut().zip(second?).for_each(|(a, b)| *a ^= b);
+        let (first, second) = (first?, second?);
+        let block: Vec<u8> = first.iter().zip(&second).map(|(a, b)| a ^ b).collect();
+        if self.verbose {
+            eprintln!("  from server 1: {}", hex(&first));
+            eprintln!("  from server 2: {}", hex(&second));
+            eprintln!(
+                "  xor:           {} {:?}",
+                hex(&block),
+                String::from_utf8_lossy(&block)
+            );
+        }
         Ok(block)
     }
 

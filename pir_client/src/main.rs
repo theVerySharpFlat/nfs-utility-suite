@@ -28,6 +28,10 @@ struct Cli {
     #[arg(long)]
     no_pir: bool,
 
+    /// Print every PIR query and the answers to it.
+    #[arg(long)]
+    verbose: bool,
+
     #[command(subcommand)]
     command: Command,
 }
@@ -65,6 +69,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let servers = [cli.servers[0].as_str(), cli.servers[1].as_str()];
     let mut client = Client::connect(servers, cli.block_size, cli.blocks, !cli.no_pir)?;
+    client.verbose = cli.verbose;
 
     match cli.command {
         Command::Ls { path } => {

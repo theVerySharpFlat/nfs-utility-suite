@@ -37,6 +37,10 @@ struct Cli {
     /// Extra blocks reserved after each file, which it can grow into.
     #[arg(long, default_value_t = 0)]
     slack: u64,
+
+    /// Print every PIR query that arrives, and the answer to it.
+    #[arg(long)]
+    verbose: bool,
 }
 
 struct Entry {
@@ -52,6 +56,7 @@ struct State {
     block_size: u64,
     blocks: u64,
     used: u64,
+    verbose: bool,
 }
 
 impl State {
@@ -151,6 +156,17 @@ impl State {
         }
         Ok(result)
     }
+}
+
+/// A query as one character per block, for --verbose.
+fn bits(query: &[u8], blocks: u64) -> String {
+    (0..blocks)
+        .map(|i| char::from(b'0' + (query[(i / 8) as usize] >> (i % 8) & 1)))
+        .collect()
+}
+
+fn hex(block: &[u8]) -> String {
+    block.iter().map(|byte| format!("{byte:02x} ")).collect()
 }
 
 /// Decodes the argument of a call, or returns GARBAGE_ARGS from the procedure.
@@ -286,6 +302,10 @@ fn pir_read(call: &Call, state: &mut State) -> RpcResult {
     }
     match state.pir_read(&args.query) {
         Ok(block) => {
+            if state.verbose {
+                eprintln!("received {}", bits(&args.query, state.blocks));
+                eprintln!("returned {}", hex(&block));
+            }
             RpcResult::Success(PirReadResult::Ok(PirReadResOk { block }).serialize_alloc())
         }
         Err(_) => RpcResult::SystemErr,
@@ -300,6 +320,7 @@ fn main() -> io::Result<()> {
         block_size: cli.block_size,
         blocks: cli.blocks,
         used: 0,
+        verbose: cli.verbose,
     };
     state.add_dir(&cli.dir, cli.slack)?;
     assert!(
