@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use nfs3::nfs3_xdr::FileType;
-use pir_client::{Client, Result};
+use pir_client::{Client, Padding, Result};
 
 mod fuse;
 
@@ -42,6 +42,15 @@ enum Command {
     Ls { path: PathBuf },
     /// Copy a file to standard output.
     Read { path: PathBuf },
+    /// Download files into a directory, hiding their sizes behind a padded number of queries.
+    Fetch {
+        paths: Vec<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+        /// none, pow2, padme, or a number to pad to a multiple of.
+        #[arg(long, default_value = "none")]
+        pad: Padding,
+    },
     /// Overwrite part of a file with standard input.
     Write {
         path: PathBuf,
@@ -73,15 +82,24 @@ fn main() -> Result<()> {
 
     match cli.command {
         Command::Ls { path } => {
-            let (dir, _) = client.resolve(&path)?;
-            for entry in client.readdir(&dir)? {
-                let (_, attrs) = client.lookup(&dir, &entry.name)?;
+            // The listing comes out of the index, so the replicas do not see which directory
+            // it is for.
+            client.resolve(&path)?;
+            let dir = path.strip_prefix("/").unwrap_or(&path);
+            let mut entries: Vec<_> = client
+                .index
+                .iter()
+                .filter(|(path, _)| path.parent() == Some(dir))
+                .collect();
+            entries.sort_by_key(|(path, _)| *path);
+            for (path, (_, attrs)) in entries {
                 let slash = if attrs.r#type == FileType::Dir {
                     "/"
                 } else {
                     ""
                 };
-                println!("{:>12} {}{slash}", attrs.size, entry.name.display());
+                let name = path.file_name().unwrap().display();
+                println!("{:>12} {name}{slash}", attrs.size);
             }
         }
         Command::Read { path } => {
@@ -90,6 +108,17 @@ fn main() -> Result<()> {
                 let count = (attrs.size - offset).min(CHUNK as u64) as u32;
                 std::io::stdout().write_all(&client.read(&file, offset, count)?)?;
             }
+        }
+        Command::Fetch { paths, output, pad } => {
+            let files = client.fetch(&paths, pad)?;
+            let real: u64 = files
+                .iter()
+                .map(|data| (data.len() as u64).div_ceil(cli.block_size))
+                .sum();
+            for (path, data) in paths.iter().zip(files) {
+                std::fs::write(output.join(path.file_name().ok_or("not a file")?), data)?;
+            }
+            eprintln!("{real} blocks fetched with {} queries", client.queries);
         }
         Command::Write { path, offset } => {
             let (file, _) = client.resolve(&path)?;

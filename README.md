@@ -28,7 +28,8 @@ See [nfs3/README.md](nfs3/README.md) for information on the NFS v3 programs.
 
 Two replicas serve identical copies of a directory. The client reads file blocks with the
 two-server PIR scheme of Chor et al., so that neither replica learns which block was read.
-Metadata calls and writes are not private. There must be only one client at a time.
+Writes are not private. On connecting, the client lists the whole export, and after that it
+resolves paths without asking the replicas. There must be only one client at a time.
 
 ```bash
 # --blocks is the size of the PIR database, and must be the same everywhere.
@@ -39,6 +40,17 @@ cargo run --release -p pir_client -- --blocks 1024 ls /
 cargo run --release -p pir_client -- --blocks 1024 read some/file
 cargo run --release -p pir_client -- --blocks 1024 mount /mnt/pir   # FUSE
 ```
+
+The replicas can still count the queries, which gives away file sizes. `fetch` downloads several
+files at once and pads the total number of queries with dummy ones (`--pad` takes `none`, `pow2`,
+`padme`, or a number to round up to a multiple of):
+
+```bash
+cargo run --release -p pir_client -- --blocks 1024 fetch some/file other/file --output . --pad padme
+```
+
+`pir_client/bench/padding.py` measures what each policy hides and costs on the package sizes of a
+real RPM repository. Its output is in `pir_client/bench/padding.txt`.
 
 Pass `--no-pir` to the client to read with ordinary `READ` calls instead, for comparison.
 

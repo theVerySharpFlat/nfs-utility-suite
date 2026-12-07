@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use pir_client::Client;
+use pir_client::{padded, Client, Padding};
 
 const BLOCK_SIZE: u64 = 512;
 const BLOCKS: u64 = 1024;
@@ -188,4 +188,32 @@ fn a_query_of_the_wrong_size_is_rejected() {
     let mut client = replicas.client(BLOCKS + 8);
     let (file, _) = client.resolve(Path::new("file")).unwrap();
     assert!(client.read(&file, 0, 100).is_err());
+}
+
+#[test]
+fn a_fetch_sends_the_padded_number_of_queries() {
+    let block = BLOCK_SIZE as usize;
+    // 3 blocks and 6 blocks.
+    let files = [
+        ("x", bytes(2 * block + 1, 1)),
+        ("dir/y", bytes(6 * block, 2)),
+    ];
+    let replicas = Replicas::start("fetch", &files, 0);
+    let mut client = replicas.client(BLOCKS);
+
+    let policies = [
+        (Padding::None, 9),
+        (Padding::PowerOfTwo, 16),
+        (Padding::Multiple(5), 10),
+        (Padding::Padme, 10),
+    ];
+    for (padding, queries) in policies {
+        let before = client.queries;
+        let fetched = client
+            .fetch(&["x".into(), "dir/y".into()], padding)
+            .unwrap();
+        assert_eq!(fetched, [files[0].1.clone(), files[1].1.clone()]);
+        assert_eq!(client.queries - before, queries, "{padding:?}");
+        assert_eq!(padded(9, padding), queries);
+    }
 }

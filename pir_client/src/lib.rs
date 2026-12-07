@@ -1,14 +1,17 @@
 //! Client for the two-replica PIR file server.
 //!
-//! Metadata calls go to the first replica and writes go to both, all in the clear. Reads are
-//! private: each block is fetched with the two-server PIR scheme of Chor et al., so neither
-//! replica learns which block was read.
+//! On connecting, the client lists the whole export from the first replica, as every client
+//! does, and after that resolves paths without the network. Writes go to both replicas in the
+//! clear. Reads are private: each block is fetched with the two-server PIR scheme of Chor et al.,
+//! so neither replica learns which block was read. What a replica can still see is how many
+//! blocks are read, which `Padding` hides in part.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::thread;
 
 use nfs3::nfs3_xdr::{procedures::*, *};
@@ -27,6 +30,51 @@ pub struct Client {
     /// If true, every PIR query and the answers to it are printed.
     pub verbose: bool,
     pub index: HashMap<PathBuf, (FileHandle, FileAttributes)>,
+    /// How many PIR queries have been sent to each replica so far.
+    pub queries: u64,
+}
+
+/// How `Client::fetch` rounds up the number of queries that it sends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Padding {
+    None,
+    PowerOfTwo,
+    /// Round up to a multiple of this.
+    Multiple(u64),
+    /// Padmé, from "Reducing Metadata Leakage from Encrypted Files and Communication with PURBs"
+    /// (Nikitin et al., 2019).
+    Padme,
+}
+
+impl FromStr for Padding {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match (s, s.parse()) {
+            ("none", _) => Ok(Self::None),
+            ("pow2", _) => Ok(Self::PowerOfTwo),
+            ("padme", _) => Ok(Self::Padme),
+            (_, Ok(multiple)) if multiple > 0 => Ok(Self::Multiple(multiple)),
+            _ => Err("expected none, pow2, padme or a positive number".into()),
+        }
+    }
+}
+
+/// The number of queries to send when `count` of them are needed.
+pub fn padded(count: u64, padding: Padding) -> u64 {
+    match padding {
+        Padding::None => count,
+        Padding::PowerOfTwo => count.next_power_of_two(),
+        Padding::Multiple(multiple) => count.next_multiple_of(multiple),
+        Padding::Padme if count < 2 => count,
+        Padding::Padme => {
+            // `count` is a one followed by `length` more bits. Keep as many of those as it takes
+            // to write `length` itself, and round up so that the rest of them are zero.
+            let length = count.ilog2();
+            let kept = length.ilog2() + 1;
+            count.next_multiple_of(1 << (length - kept))
+        }
+    }
 }
 
 /// A connection to one replica, which counts the bytes that cross it.
@@ -127,6 +175,7 @@ impl Client {
             pir,
             verbose: false,
             index: HashMap::new(),
+            queries: 0,
         };
 
         let mut index = HashMap::new();
@@ -232,6 +281,27 @@ impl Client {
         Ok(data[skip..skip + count as usize].to_vec())
     }
 
+    /// Reads whole files, and then sends dummy queries until the number of queries sent is
+    /// `padded`. The replicas cannot tell a dummy from a real query or where one file ends and
+    /// the next begins, so all that they learn about the sizes of the files is the padded total.
+    pub fn fetch(&mut self, paths: &[PathBuf], padding: Padding) -> Result<Vec<Vec<u8>>> {
+        let before = self.queries;
+        let mut files = Vec::new();
+        for path in paths {
+            let (file, attrs) = self.resolve(path)?;
+            // A read's count is 32 bits, so this fails for a file of 4 GiB or more.
+            files.push(self.read(&file, 0, attrs.size.try_into()?)?);
+        }
+
+        let real = self.queries - before;
+        // Every query is a uniformly random bit vector whatever block it is for, so a dummy can
+        // ask for any block.
+        for _ in real..padded(real, padding) {
+            self.pir_block(0)?;
+        }
+        Ok(files)
+    }
+
     /// Fetches one block without revealing its index to either replica.
     ///
     /// Each replica returns the XOR of the blocks that its query selects. Every block but `index`
@@ -241,6 +311,7 @@ impl Client {
             return Err("block index is outside of the PIR database".into());
         }
 
+        self.queries += 1;
         let (query, flipped) = queries(self.blocks, index)?;
         if self.verbose {
             eprintln!("block {index} of {}", self.blocks);
@@ -311,5 +382,56 @@ mod tests {
             difference[(index / 8) as usize] = 0;
             assert!(difference.iter().all(|byte| *byte == 0));
         }
+    }
+
+    #[test]
+    fn padding_rounds_up() {
+        let cases = [
+            (Padding::None, vec![(0, 0), (37, 37)]),
+            (
+                Padding::PowerOfTwo,
+                vec![(1, 1), (3, 4), (37, 64), (64, 64)],
+            ),
+            (
+                Padding::Multiple(16),
+                vec![(0, 0), (3, 16), (16, 16), (37, 48), (200, 208)],
+            ),
+            // 9 to 10 is the worst case that the paper gives.
+            (
+                Padding::Padme,
+                vec![
+                    (0, 0),
+                    (1, 1),
+                    (3, 3),
+                    (9, 10),
+                    (37, 40),
+                    (200, 208),
+                    (1000, 1024),
+                ],
+            ),
+        ];
+        for (padding, examples) in cases {
+            for (count, expected) in examples {
+                assert_eq!(padded(count, padding), expected, "{padding:?} {count}");
+            }
+            for count in 0..5000 {
+                assert!(padded(count, padding) >= count);
+                // Padding a padded count changes nothing.
+                assert_eq!(
+                    padded(padded(count, padding), padding),
+                    padded(count, padding)
+                );
+            }
+        }
+        // Padmé never adds more than 12%.
+        assert!((1..100_000).all(|count| padded(count, Padding::Padme) * 100 <= count * 112));
+    }
+
+    #[test]
+    fn padding_is_parsed() {
+        assert_eq!("padme".parse(), Ok(Padding::Padme));
+        assert_eq!("16".parse(), Ok(Padding::Multiple(16)));
+        assert!("0".parse::<Padding>().is_err());
+        assert!("other".parse::<Padding>().is_err());
     }
 }
