@@ -4,10 +4,11 @@
 //! private: each block is fetched with the two-server PIR scheme of Chor et al., so neither
 //! replica learns which block was read.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use nfs3::nfs3_xdr::{procedures::*, *};
@@ -25,6 +26,7 @@ pub struct Client {
     pub pir: bool,
     /// If true, every PIR query and the answers to it are printed.
     pub verbose: bool,
+    pub index: HashMap<PathBuf, (FileHandle, FileAttributes)>,
 }
 
 /// A connection to one replica, which counts the bytes that cross it.
@@ -118,13 +120,22 @@ impl Client {
                 received: 0,
             })
         };
-        Ok(Self {
+        let mut client = Self {
             servers: [connect(addresses[0])?, connect(addresses[1])?],
             block_size,
             blocks,
             pir,
             verbose: false,
-        })
+            index: HashMap::new(),
+        };
+
+        let mut index = HashMap::new();
+        client.walk(&root(), Path::new(""), &mut index)?;
+        let root_attrs = client.getattr(&root())?;
+        index.insert(Path::new("").to_path_buf(), (root(), root_attrs));
+        client.index = index;
+
+        Ok(client)
     }
 
     /// The total number of bytes sent to and received from the replicas so far.
@@ -158,14 +169,29 @@ impl Client {
         ))
     }
 
+    fn walk(
+        &mut self,
+        dir: &FileHandle,
+        base: &Path,
+        found: &mut HashMap<PathBuf, (FileHandle, FileAttributes)>,
+    ) -> Result<()> {
+        for entry in self.readdir(dir)? {
+            let (handle, attrs) = self.lookup(dir, &entry.name)?;
+            let path = base.join(&entry.name);
+            if attrs.r#type == FileType::Dir {
+                self.walk(&handle, &path, found)?;
+            }
+            found.insert(path, (handle, attrs));
+        }
+        Ok(())
+    }
+
     /// Looks up a path relative to the root of the export.
     pub fn resolve(&mut self, path: &Path) -> Result<(FileHandle, FileAttributes)> {
-        let mut handle = root();
-        let mut attrs = self.getattr(&handle)?;
-        for name in path.iter().filter(|name| *name != "/") {
-            (handle, attrs) = self.lookup(&handle, name)?;
-        }
-        Ok((handle, attrs))
+        self.index
+            .get(path.strip_prefix("/").unwrap_or(path))
+            .cloned()
+            .ok_or(format!("failed to resolve path {}", path.display()).into())
     }
 
     pub fn readdir(&mut self, dir: &FileHandle) -> Result<Vec<Entry>> {
@@ -255,6 +281,16 @@ impl Client {
         };
         for server in &mut self.servers {
             call!(server, WRITE, WriteResult, args);
+        }
+
+        if let Some((_, (_, attrs))) = self
+            .index
+            .iter_mut()
+            .find(|(_, (handle, _))| handle.data == file.data)
+        {
+            if (attrs.size as usize) < data.len() + (offset as usize) {
+                attrs.size = data.len() as u64 + offset;
+            }
         }
         Ok(())
     }
